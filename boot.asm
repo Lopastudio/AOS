@@ -1,4 +1,5 @@
-; boot.asm - More robust bootloader with better error handling
+; boot.asm
+; Simple bootloader that loads kernel and switches to protected mode
 [bits 16]
 [org 0x7c00]
 
@@ -33,7 +34,7 @@ start:
     
     jc disk_error          ; Jump if carry flag set (error)
 
-    ; Verify kernel was loaded
+    ; Verify kernel was loaded (simple check)
     mov ax, [KERNEL_OFFSET]
     cmp ax, 0x0000
     je kernel_load_error
@@ -46,15 +47,17 @@ start:
     call print_string
     
     cli                     ; Disable interrupts
-    lgdt [gdt_descriptor]   ; Load GDT
-    
-    ; Enable protected mode
+
+    lgdt [gdt_descriptor]   ; Load GDT (pointer is 6 bytes: limit + base)
+
+    ; Enable protected mode: set PE bit in CR0
+    ; Note: using 32-bit register operations with operand-size prefix implicit for many assemblers
     mov eax, cr0
     or eax, 1               ; Set PE bit
     mov cr0, eax
-    
-    ; Far jump to clear pipeline and set CS
-    jmp CODE_SEG:protected_mode
+
+    ; Far jump to clear pipeline and set CS to code selector
+    jmp 0x08:protected_mode
 
 disk_error:
     mov si, disk_error_msg
@@ -83,13 +86,15 @@ hang:
     hlt
     jmp hang
 
+; -------------------------
 ; GDT - Global Descriptor Table
+; layout: null, code, data
 gdt_start:
     ; Null descriptor (required)
     dd 0x0
     dd 0x0
 
-    ; Code segment descriptor
+    ; Code segment descriptor (base=0, limit=4GB, executable, read, present, 4K, 32-bit)
 gdt_code:
     dw 0xffff               ; Limit (bits 0-15)
     dw 0x0                  ; Base (bits 0-15)
@@ -98,7 +103,7 @@ gdt_code:
     db 11001111b            ; Granularity: 4k blocks, 32-bit
     db 0x0                  ; Base (bits 24-31)
 
-    ; Data segment descriptor
+    ; Data segment descriptor (base=0, limit=4GB, data, writable, present, 4K, 32-bit)
 gdt_data:
     dw 0xffff               ; Limit (bits 0-15)
     dw 0x0                  ; Base (bits 0-15)
@@ -110,16 +115,18 @@ gdt_data:
 gdt_end:
 
 gdt_descriptor:
-    dw gdt_end - gdt_start - 1    ; GDT size
-    dd gdt_start                  ; GDT address
+    dw gdt_end - gdt_start - 1    ; GDT size (limit)
+    dd gdt_start                  ; GDT base address
 
-; Segment selectors
-CODE_SEG equ gdt_code - gdt_start
-DATA_SEG equ gdt_data - gdt_start
+; ---- Selectors (must be 0x08/0x10 for second/third descriptor)
+; NOTE: These are selectors (index*8). Use the conventional values:
+CODE_SEG equ 0x08
+DATA_SEG equ 0x10
 
+; Protected-mode entry (32-bit)
 [bits 32]
 protected_mode:
-    ; Set up data segments in protected mode
+    ; Set up data segments in protected mode using selector values
     mov ax, DATA_SEG
     mov ds, ax
     mov ss, ax
@@ -127,16 +134,16 @@ protected_mode:
     mov fs, ax
     mov gs, ax
     
-    ; Set up stack pointer - use a safe location
+    ; Set up stack pointer - use a safe location (stack in protected mode)
     mov esp, 0x90000        ; Stack at 576KB mark
     
     ; Clear direction flag
     cld
     
-    ; Print success message to VGA directly
+    ; Print success message to VGA directly (text-mode)
     mov esi, success_msg_32
     mov edi, 0xB8000        ; VGA text buffer
-    mov ah, 0x0F            ; White on black
+    mov ah, 0x0F            ; Attribute: white on black
 .print_loop:
     lodsb
     cmp al, 0
@@ -147,7 +154,9 @@ protected_mode:
     jmp .print_loop
 .print_done:
     
-    ; Jump to kernel - make sure address is correct
+    ; Jump to kernel entry point (the kernel was loaded at KERNEL_OFFSET)
+    ; Because we're in protected mode with flat segments, we can jump to the physical address.
+    ; Use a far jump to 0x00001000 (KERNEL_OFFSET) by loading eip indirectly.
     jmp KERNEL_OFFSET
 
     ; If kernel returns, hang

@@ -1,14 +1,13 @@
-; kernel_entry.asm - More robust kernel entry point
+; kernel_entry.asm - 32-bit entry stub that calls C kernel_main
+; Assumes GDT selectors: code=0x08, data=0x10
+
 [bits 32]
-[extern kernel_main]
-
 global _start
-
-section .text
+extern kernel_main
 
 _start:
-    ; Ensure segments are properly set up
-    mov ax, 0x10        ; Data segment selector
+    ; Ensure segments are properly set up with data selector (0x10)
+    mov ax, 0x10        ; Data segment selector (DATA_SEG)
     mov ds, ax
     mov es, ax
     mov fs, ax
@@ -20,9 +19,6 @@ _start:
     
     ; Clear direction flag
     cld
-    
-    ; Enable interrupts (optional, but good practice)
-    ; sti
     
     ; Call the main kernel function
     call kernel_main

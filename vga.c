@@ -1,116 +1,84 @@
 #include "vga.h"
-#include <stdint.h>
-// Global variables - these will work with proper GOT setup
-volatile uint8_t *vga_buffer = (volatile uint8_t *)0xB8000;
-int cursor_x = 0;
-int cursor_y = 0;
-uint8_t current_color = 0x07; // White on black
+#include "io.h"
 
-// Global constants
-const int VGA_WIDTH = 80;
-const int VGA_HEIGHT = 25;
+static uint16_t* const VGA_BUFFER = (uint16_t*)0xB8000;
+static uint8_t current_color = 0x0F; // default: white on black
+static uint16_t cursor_position = 0;
 
-void clear_screen(void)
-{
-    for (int i = 0; i < VGA_WIDTH * VGA_HEIGHT * 2; i += 2)
-    {
-        vga_buffer[i] = ' ';
-        vga_buffer[i + 1] = current_color;
-    }
-    cursor_x = 0;
-    cursor_y = 0;
+/* Internal helper: move hardware cursor */
+static void move_cursor() {
+    outb(0x3D4, 0x0F);
+    outb(0x3D5, cursor_position & 0xFF);
+    outb(0x3D4, 0x0E);
+    outb(0x3D5, (cursor_position >> 8) & 0xFF);
 }
 
-void scroll_screen(void)
-{
-    // Move all lines up
-    for (int i = 0; i < (VGA_HEIGHT - 1) * VGA_WIDTH * 2; i++)
-    {
-        vga_buffer[i] = vga_buffer[i + VGA_WIDTH * 2];
+/* Scroll screen up by one line */
+static void scroll() {
+    if (cursor_position < VGA_WIDTH * VGA_HEIGHT) return;
+
+    // Move each line up
+    for (uint16_t y = 1; y < VGA_HEIGHT; y++) {
+        for (uint16_t x = 0; x < VGA_WIDTH; x++) {
+            VGA_BUFFER[(y - 1) * VGA_WIDTH + x] = VGA_BUFFER[y * VGA_WIDTH + x];
+        }
     }
+
     // Clear last line
-    for (int i = (VGA_HEIGHT - 1) * VGA_WIDTH * 2; i < VGA_HEIGHT * VGA_WIDTH * 2; i += 2)
-    {
-        vga_buffer[i] = ' ';
-        vga_buffer[i + 1] = current_color;
+    uint16_t blank = ' ' | (current_color << 8);
+    for (uint16_t x = 0; x < VGA_WIDTH; x++) {
+        VGA_BUFFER[(VGA_HEIGHT - 1) * VGA_WIDTH + x] = blank;
     }
+
+    cursor_position -= VGA_WIDTH;
 }
 
-void draw_vga_test_pattern()
-{
-    uint16_t *vga = (uint16_t *)0xB8000;
-    int colors[] = {
-        VGA_BLACK, VGA_BLUE, VGA_GREEN, VGA_CYAN,
-        VGA_RED, VGA_MAGENTA, VGA_BROWN, VGA_LIGHT_GREY,
-        VGA_DARK_GREY, VGA_LIGHT_BLUE, VGA_LIGHT_GREEN, VGA_LIGHT_CYAN,
-        VGA_LIGHT_RED, VGA_LIGHT_MAGENTA, VGA_YELLOW, VGA_WHITE};
+/* Set text color */
+void set_color(uint8_t foreground, uint8_t background) {
+    current_color = (background << 4) | (foreground & 0x0F);
+}
 
-    for (int y = 0; y < 25; y++)
-    { // VGA text mode is 80x25
-        for (int x = 0; x < 80; x++)
-        {
-            uint8_t fg = colors[(x + y) % 16];
-            uint8_t bg = colors[(y) % 16];
-            vga[y * 80 + x] = (bg << 4) | fg | (' ' << 8); // Character = space
+/* Clear screen */
+void clear_screen(void) {
+    uint16_t blank = ' ' | (current_color << 8);
+    for (uint16_t i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++) {
+        VGA_BUFFER[i] = blank;
+    }
+    cursor_position = 0;
+    move_cursor();
+}
+
+/* Print null-terminated string with \n support */
+void print(const char* str) {
+    while (*str) {
+        char c = *str++;
+        if (c == '\n') {
+            cursor_position += VGA_WIDTH - (cursor_position % VGA_WIDTH);
+        } else {
+            VGA_BUFFER[cursor_position++] = c | (current_color << 8);
+        }
+        scroll();
+    }
+    move_cursor();
+}
+
+/* Fill screen with a test pattern */
+void draw_vga_test_pattern(void) {
+    const char pattern_chars[] = {'@', '#', '$', '%', '&', '*', '+', '=', '-', '~'};
+    uint8_t num_chars = sizeof(pattern_chars) / sizeof(pattern_chars[0]);
+
+    for (uint16_t y = 0; y < VGA_HEIGHT; y++) {
+        for (uint16_t x = 0; x < VGA_WIDTH; x++) {
+            // Generate color gradient: foreground varies along X, background along Y
+            uint8_t fg = (x + y) % 16;
+            uint8_t bg = (x * y) % 16;
+
+            // Choose ASCII character from pattern_chars cyclically
+            char c = pattern_chars[(x + y) % num_chars];
+
+            VGA_BUFFER[y * VGA_WIDTH + x] = (bg << 12) | (fg << 8) | c;
         }
     }
-}
-
-void putchar(char c)
-{
-    if (c == '\n')
-    {
-        cursor_x = 0;
-        cursor_y++;
-        if (cursor_y >= VGA_HEIGHT)
-        {
-            cursor_y = VGA_HEIGHT - 1;
-            scroll_screen();
-        }
-        return;
-    }
-
-    int index = (cursor_y * VGA_WIDTH + cursor_x) * 2;
-    vga_buffer[index] = c;
-    vga_buffer[index + 1] = current_color;
-
-    cursor_x++;
-    if (cursor_x >= VGA_WIDTH)
-    {
-        cursor_x = 0;
-        cursor_y++;
-        if (cursor_y >= VGA_HEIGHT)
-        {
-            cursor_y = VGA_HEIGHT - 1;
-            scroll_screen();
-        }
-    }
-}
-
-void print(const char *str)
-{
-    while (*str)
-    {
-        putchar(*str);
-        str++;
-    }
-}
-
-void print_hex(uint32_t value)
-{
-    const char *hex_chars = "0123456789ABCDEF";
-    print("0x");
-    for (int i = 7; i >= 0; i--)
-    {
-        putchar(hex_chars[(value >> (i * 4)) & 0xF]);
-    }
-}
-
-uint8_t make_color(enum vga_colors fg, enum vga_colors bg) {
-    return fg | (bg << 4);
-}
-
-
-void set_color(enum vga_colors fg, enum vga_colors bg) {
-    current_color = make_color(fg, bg);
+    cursor_position = 0; // reset cursor after drawing
+    move_cursor();
 }
